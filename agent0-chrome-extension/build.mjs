@@ -13,14 +13,10 @@ fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(path.join(OUT, 'icons'), { recursive: true });
 
 async function build() {
-  // 1. Build background service worker
   const isProd = !process.argv.includes('--watch');
 
-  console.log('Building background.js...');
-  await esbuild.build({
-    entryPoints: [path.join(__dirname, 'src/entrypoints/background.ts')],
+  const sharedConfig = {
     bundle: true,
-    outfile: path.join(OUT, 'background.js'),
     format: 'esm',
     target: 'chrome110',
     external: ['chrome'],
@@ -31,28 +27,34 @@ async function build() {
       'import.meta.env.BROWSER': '"chrome"',
     },
     logLevel: 'info',
+  };
+
+  // 1. Build background service worker
+  console.log('Building background.js...');
+  await esbuild.build({
+    ...sharedConfig,
+    entryPoints: [path.join(__dirname, 'src/entrypoints/background.ts')],
+    outfile: path.join(OUT, 'background.js'),
   });
 
   // 2. Build sidepanel React app
   console.log('Building sidepanel.js...');
   await esbuild.build({
+    ...sharedConfig,
     entryPoints: [path.join(__dirname, 'src/entrypoints/sidepanel/main.tsx')],
-    bundle: true,
     outfile: path.join(OUT, 'sidepanel.js'),
-    format: 'esm',
-    target: 'chrome110',
-    external: ['chrome'],
-    alias: { '@': path.join(__dirname, 'src') },
     jsx: 'automatic',
-    minify: isProd,
-    define: {
-      'import.meta.env.MANIFEST_VERSION': '3',
-      'import.meta.env.BROWSER': '"chrome"',
-    },
-    logLevel: 'info',
   });
 
-  // 3. Copy sidepanel HTML with script injection
+  // 3. Build content script (separate entry, not bundled with sidepanel)
+  console.log('Building content.js...');
+  await esbuild.build({
+    ...sharedConfig,
+    entryPoints: [path.join(__dirname, 'src/entrypoints/content.ts')],
+    outfile: path.join(OUT, 'content.js'),
+  });
+
+  // 4. Copy sidepanel HTML with script injection
   console.log('Copying sidepanel.html...');
   const htmlSrc = path.join(__dirname, 'src/entrypoints/sidepanel/index.html');
   let htmlContent = fs.readFileSync(htmlSrc, 'utf8');
@@ -67,30 +69,30 @@ async function build() {
   );
   fs.writeFileSync(path.join(OUT, 'sidepanel.html'), htmlContent);
 
-  // 4. Copy CSS
+  // 5. Copy CSS
   console.log('Copying styles...');
   const cssSrc = path.join(__dirname, 'src/styles/sidepanel.css');
   if (fs.existsSync(cssSrc)) {
     fs.copyFileSync(cssSrc, path.join(OUT, 'sidepanel.css'));
   }
 
-  // 5. Generate placeholder icons
+  // 6. Generate placeholder icons
   console.log('Generating placeholder icons...');
   generateIcon(16);
   generateIcon(48);
   generateIcon(128);
 
-  // 6. Create manifest.json
+  // 7. Create manifest.json with content_scripts and tabs permission
   console.log('Creating manifest.json...');
   const manifest = {
     manifest_version: 3,
-    name: 'Agent0 Research Assistant',
-    description: 'AI-powered research insights for any website',
-    version: '1.0.0',
-    permissions: ['activeTab', 'scripting', 'storage', 'sidePanel'],
+    name: 'Agent0 Browser Assistant',
+    description: 'AI-powered browser interaction and research insights for any website',
+    version: '2.0.0',
+    permissions: ['activeTab', 'scripting', 'storage', 'sidePanel', 'tabs'],
     host_permissions: ['<all_urls>'],
     action: {
-      default_title: 'Analyze this page with Agent0',
+      default_title: 'Interact with this page using Agent0',
     },
     side_panel: {
       default_path: 'sidepanel.html',
@@ -99,6 +101,13 @@ async function build() {
       service_worker: 'background.js',
       type: 'module',
     },
+    content_scripts: [
+      {
+        matches: ['<all_urls>'],
+        js: ['content.js'],
+        run_at: 'document_idle',
+      },
+    ],
     icons: {
       16: 'icons/icon16.png',
       48: 'icons/icon48.png',
